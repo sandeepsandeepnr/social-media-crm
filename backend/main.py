@@ -19,10 +19,14 @@ from config import settings
 
 # API Routes
 from app.api import (
+    approvals,
     auth,
     customers,
     dashboard,
+    inbox,
+    insights,
     interactions,
+    listening,
     monitoring,
     platforms,
     responses,
@@ -30,6 +34,7 @@ from app.api import (
     tickets,
     users,
     webhooks,
+    workspace,
 )
 
 # Database
@@ -202,6 +207,16 @@ app.include_router(dashboard.router, prefix="/api/v1", tags=["Dashboard"])
 
 # System Settings Routes
 app.include_router(system_settings.router, prefix="/api/v1/settings", tags=["Settings"])
+
+# SocialX workspace routes
+app.include_router(inbox.router, prefix="/api/v1/inbox", tags=["Inbox"])
+app.include_router(approvals.router, prefix="/api/v1/approvals", tags=["Approvals"])
+app.include_router(insights.router, prefix="/api/v1/insights", tags=["Insights"])
+app.include_router(
+    insights.public_router, prefix="/api/v1/public", tags=["Public reports"]
+)
+app.include_router(listening.router, prefix="/api/v1/listening", tags=["Listening"])
+app.include_router(workspace.router, prefix="/api/v1/workspace", tags=["Workspace"])
 
 # Webhook Routes (no /api/v1 prefix for security)
 app.include_router(webhooks.router, prefix="/webhooks", tags=["Webhooks"])

@@ -11,6 +11,7 @@ from app.models import (
     Interaction,
     PlatformCredential,
     Response,
+    ResponseApproval,
     SystemSetting,
     Ticket,
     TicketInteraction,
@@ -443,6 +444,14 @@ def ticket_responses(
         .order_by(Response.created_at)
         .all()
     )
+    approvals = {}
+    for approval in (
+        db.query(ResponseApproval)
+        .filter(ResponseApproval.response_id.in_([row.id for row in responses] or [None]))
+        .order_by(ResponseApproval.created_at)
+        .all()
+    ):
+        approvals[approval.response_id] = approval
     return {
         "data": [
             {
@@ -455,6 +464,10 @@ def ticket_responses(
                 "responding_to_interaction_id": str(row.responding_to_interaction_id),
                 "is_private_message": row.is_private_message,
                 "error_message": row.error_message,
+                "response_type": row.response_type,
+                "approval_decision": approvals[row.id].decision if row.id in approvals else None,
+                "approval_reason": approvals[row.id].reason if row.id in approvals else None,
+                "coaching_note": approvals[row.id].coaching_note if row.id in approvals else None,
             }
             for row in responses
         ]

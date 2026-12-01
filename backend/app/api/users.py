@@ -2,15 +2,79 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Response, User
-from app.schemas import UserUpdate
-from app.security import get_current_user, require_roles
+from app.models import Response, User, UserProfile
+from app.schemas import PasswordReset, RegisterRequest, UserUpdate
+from app.security import get_current_user, hash_password, require_roles
 from app.utils import create_audit, user_data
 
 router = APIRouter()
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: RegisterRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_roles("admin")),
+):
+    duplicate = (
+        db.query(User.id)
+        .filter((User.email == payload.email) | (User.username == payload.username))
+        .first()
+    )
+    if duplicate:
+        raise HTTPException(
+            status_code=409, detail="Username or email is already registered"
+        )
+    user = User(
+        username=payload.username,
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+        first_name=payload.first_name,
+        last_name=payload.last_name,
+        role=payload.role,
+    )
+    db.add(user)
+    try:
+        db.flush()
+        create_audit(
+            db,
+            request,
+            admin,
+            "user.created",
+            "user",
+            user.id,
+            new_values={"username": user.username, "role": user.role},
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="Username or email is already registered"
+        ) from exc
+    db.refresh(user)
+    return user_data(user, include_profile=True)
+
+
+@router.post("/{user_id}/reset-password", status_code=status.HTTP_204_NO_CONTENT)
+def reset_password(
+    user_id: UUID,
+    payload: PasswordReset,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_roles("admin")),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    user.password_hash = hash_password(payload.password)
+    create_audit(db, request, admin, "user.password_reset", "user", user.id)
+    db.commit()
+    return None
 
 
 @router.get("")
@@ -23,7 +87,7 @@ def list_users(
 ):
     query = db.query(User)
     if role:
-        if role not in {"admin", "team_leader", "agent"}:
+        if role not in {"admin", "team_leader", "manager", "agent"}:
             raise HTTPException(status_code=400, detail="Invalid role filter")
         query = query.filter(User.role == role)
     total = query.count()
@@ -120,6 +184,14 @@ def delete_user(
         user.id,
         old_values={"username": user.username},
     )
+    db.query(UserProfile).filter(UserProfile.user_id == user.id).delete()
     db.delete(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This user is referenced by other records and cannot be deleted; deactivate the account instead",
+        ) from exc
     return None

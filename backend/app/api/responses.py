@@ -6,14 +6,17 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.guard import approval_requirement, enforce_abuse_guard
 from app.models import (
     Interaction,
     PlatformCredential,
     Response,
+    ResponseApproval,
     Ticket,
     TicketInteraction,
     User,
 )
+from app.permissions import has_capability
 from app.schemas import ResponseCreate, ResponseUpdate
 from app.security import decrypt_secret, get_current_user
 from app.utils import create_audit
@@ -42,6 +45,13 @@ def can_access_ticket(ticket: Ticket, user: User) -> bool:
     return user.role != "agent" or ticket.assigned_to_agent_id in {None, user.id}
 
 
+def require_reply_capability(db: Session, user: User) -> None:
+    if not has_capability(db, user, "reply"):
+        raise HTTPException(
+            status_code=403, detail="Your role is not permitted to reply to customers"
+        )
+
+
 @router.post("", status_code=201)
 def create_response(
     payload: ResponseCreate,
@@ -49,6 +59,7 @@ def create_response(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    require_reply_capability(db, user)
     ticket = db.get(Ticket, payload.ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket not found")
@@ -56,6 +67,7 @@ def create_response(
         raise HTTPException(
             status_code=403, detail="Ticket is assigned to another agent"
         )
+    enforce_abuse_guard(db, request, user, payload.content)
     interaction_id = (
         payload.responding_to_interaction_id or ticket.primary_interaction_id
     )
@@ -86,7 +98,7 @@ def create_response(
         agent_id=user.id,
         responding_to_interaction_id=interaction.id,
         content=payload.content,
-        response_type="manual",
+        response_type="template" if payload.draft_source == "template" else "manual",
         status="draft",
         is_private_message=payload.is_private_message,
     )
@@ -141,7 +153,10 @@ def update_response(
         raise HTTPException(
             status_code=422, detail="Response exceeds the platform character limit"
         )
+    enforce_abuse_guard(db, request, user, payload.content, row.id)
     old_content = row.content
+    if row.response_type == "template" and payload.content != old_content:
+        row.response_type = "template_edited"
     row.content = payload.content
     row.status = "draft"
     row.error_message = None
@@ -160,12 +175,78 @@ def update_response(
     return response_data(row)
 
 
+@router.post("/{response_id}/submit")
+def submit_for_approval(
+    response_id: UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    require_reply_capability(db, user)
+    row = db.get(Response, response_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Response not found")
+    ticket = db.get(Ticket, row.ticket_id)
+    if ticket is None or not can_access_ticket(ticket, user):
+        raise HTTPException(status_code=403, detail="Ticket is not accessible to this user")
+    if row.agent_id != user.id and user.role not in {"admin", "team_leader"}:
+        raise HTTPException(
+            status_code=403, detail="Only the author or a supervisor may submit this response"
+        )
+    if row.status not in {"draft", "failed"}:
+        raise HTTPException(
+            status_code=409, detail=f"Response cannot be submitted from status '{row.status}'"
+        )
+    enforce_abuse_guard(db, request, user, row.content, row.id)
+    interaction = db.get(Interaction, row.responding_to_interaction_id)
+    requirement = approval_requirement(db, user, row.content, interaction)
+    if not requirement["reasons"]:
+        raise HTTPException(
+            status_code=409, detail="This reply doesn't need approval; send it directly"
+        )
+    db.query(ResponseApproval).filter_by(response_id=row.id, decision="pending").update(
+        {"decision": "superseded"}
+    )
+    db.add(
+        ResponseApproval(
+            response_id=row.id,
+            requested_by=user.id,
+            reason="; ".join(requirement["reasons"])[:500],
+            required_role=requirement["required_role"],
+            original_content=row.content,
+        )
+    )
+    row.status = "pending_approval"
+    row.error_message = None
+    create_audit(
+        db, request, user, "response.submitted_for_approval", "response", row.id,
+        new_values={"reasons": requirement["reasons"]},
+    )
+    db.commit()
+    return {
+        "id": str(row.id),
+        "status": row.status,
+        "required_role": requirement["required_role"],
+        "reasons": requirement["reasons"],
+    }
+
+
 @router.post("/{response_id}/send")
 async def send_response(
     response_id: UUID,
     request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+):
+    return await publish_response(response_id, request, db, user)
+
+
+async def publish_response(
+    response_id: UUID,
+    request: Request,
+    db: Session,
+    user: User,
+    bypass_approval: bool = False,
 ):
     row = db.get(Response, response_id)
     if row is None:
@@ -175,16 +256,30 @@ async def send_response(
         raise HTTPException(
             status_code=403, detail="Ticket is not accessible to this user"
         )
-    if row.agent_id != user.id and user.role not in {"admin", "team_leader"}:
-        raise HTTPException(
-            status_code=403,
-            detail="Only the author or a supervisor may send this response",
-        )
+    if not bypass_approval:
+        require_reply_capability(db, user)
+        if row.agent_id != user.id and user.role not in {"admin", "team_leader"}:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the author or a supervisor may send this response",
+            )
     if row.status != "draft":
         raise HTTPException(
             status_code=409,
             detail=f"Response cannot be sent from status '{row.status}'",
         )
+    enforce_abuse_guard(db, request, user, row.content, row.id)
+    if not bypass_approval:
+        requirement = approval_requirement(
+            db, user, row.content, db.get(Interaction, row.responding_to_interaction_id)
+        )
+        if requirement["required"]:
+            raise HTTPException(
+                status_code=409,
+                detail="This reply needs approval ("
+                + "; ".join(requirement["reasons"])
+                + "). Use “Send for approval”.",
+            )
     if row.platform.name not in {"facebook", "instagram"}:
         raise HTTPException(
             status_code=422,
