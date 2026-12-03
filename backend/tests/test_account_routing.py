@@ -7,6 +7,7 @@ os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["DEBUG"] = "True"
 os.environ["SECRET_KEY"] = "local-test-key-that-is-at-least-thirty-two-characters"
 os.environ["WEBHOOK_VERIFY_TOKEN"] = "local-webhook-verify"
+os.environ["FACEBOOK_APP_SECRET"] = ""
 
 import httpx
 import pytest

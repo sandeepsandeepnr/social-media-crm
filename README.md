@@ -40,10 +40,11 @@ for existing modal and form behavior. An internet connection is needed for the
 CDN stylesheets; this browser-based Tailwind setup is for local development,
 and deployment can use compiled assets when that work is planned.
 
-Open the frontend at http://localhost:8080/login.html and the API docs at
+Open the frontend at http://localhost:8080/ and the API docs at
 http://localhost:8000/api/docs. The first account registered becomes the local
 administrator; further self-registered accounts receive the agent role. No
-pre-seeded credentials are required.
+pre-seeded credentials are required. The root page sends signed-in users to
+the inbox and other visitors to sign in.
 
 Dashboard, inbox, monitoring, tickets, customers, and analytics each have their own HTML
 page. Administrators can open the Admin page for separate Team, Integrations,
@@ -567,3 +568,6 @@ MIT License - See LICENSE file for details
 ---
 
 **Questions or issues?** Check the docs or create an issue on GitHub!
+san@gmail.com
+
+New password: Sandeep@Crm2026!

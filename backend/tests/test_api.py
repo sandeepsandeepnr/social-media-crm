@@ -5,6 +5,7 @@ os.environ["DEBUG"] = "True"
 os.environ["CORS_ORIGINS"] = '["http://localhost:8080"]'
 os.environ["SECRET_KEY"] = "local-test-key-that-is-at-least-thirty-two-characters"
 os.environ["WEBHOOK_VERIFY_TOKEN"] = "local-webhook-verify"
+os.environ["FACEBOOK_APP_SECRET"] = ""
 
 from fastapi.testclient import TestClient
 

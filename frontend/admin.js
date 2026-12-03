@@ -182,7 +182,7 @@
         renderLangUsers();
     }
     function renderLangUsers() {
-        $("langUsers").innerHTML = st.users.slice(0, 8).map(user => `<tr><td>${esc(user.name)}</td><td>${esc(user.language_preference || "English")}</td></tr>`).join("") || `<tr><td colspan="2" class="sx-muted">No users yet.</td></tr>`;
+        $("langUsers").innerHTML = st.users.slice(0, 8).map(user => `<tr><td>${esc(user.name)}</td><td>${esc(!user.language_preference || user.language_preference === "en" ? "English" : user.language_preference)}</td></tr>`).join("") || `<tr><td colspan="2" class="sx-muted">No users yet.</td></tr>`;
     }
     async function loadConfig() {
         const config = await api("/workspace/config");

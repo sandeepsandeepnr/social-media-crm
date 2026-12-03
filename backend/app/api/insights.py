@@ -8,11 +8,12 @@ from datetime import date, datetime, timedelta, timezone
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response as HttpResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.enrichment import build_context, enrich, thread_state, utcnow
-from app.models import CustomerRecord, Interaction, User
+from app.models import CustomerRecord, Interaction, Ticket, User
 from app.permissions import require_capability
 from app.text_analysis import first_match
 from app.utils import create_audit
@@ -114,15 +115,19 @@ def negative_share(rows: list[dict]) -> int | None:
     return round(100 * sum(1 for row in rows if row["info"]["sentiment"] == "negative") / len(rows))
 
 
-def resolved_publicly(rows: list[dict]) -> int | None:
-    public = [
-        row
-        for row in rows
-        if row["it"].is_public and row["it"].interaction_type in {"comment", "mention", "review", "post"}
-    ]
-    if not public:
-        return None
-    return round(100 * sum(1 for row in public if row["info"]["replied"]) / len(public))
+def resolved_publicly(db: Session, start: datetime, end: datetime) -> int:
+    """Tickets on public interactions that were resolved within the window."""
+    return (
+        db.query(func.count(Ticket.id))
+        .join(Interaction, Interaction.id == Ticket.primary_interaction_id)
+        .filter(
+            Interaction.is_public.is_(True),
+            Ticket.resolved_at >= start,
+            Ticket.resolved_at < end,
+        )
+        .scalar()
+        or 0
+    )
 
 
 def signed(value: int | None, suffix: str = "") -> str:
@@ -168,6 +173,9 @@ def build_insights(db: Session, period: str, date_from: date | None, date_to: da
         if not row["info"]["relevance"]["competitor_only"]
     ]
 
+    resolved_now = resolved_publicly(db, window["start"], window["end"])
+    resolved_before = resolved_publicly(db, *window["prev"])
+
     kpis = [
         {
             "label": "Brand mentions",
@@ -186,8 +194,8 @@ def build_insights(db: Session, period: str, date_from: date | None, date_to: da
         },
         {
             "label": "Resolved publicly",
-            "value": "—" if resolved_publicly(rows) is None else f"{resolved_publicly(rows)}%",
-            "delta": delta(resolved_publicly(rows), resolved_publicly(previous), True),
+            "value": f"{resolved_now:,}",
+            "delta": delta(resolved_now, resolved_before, True, percent=True),
         },
     ]
 
